@@ -49,6 +49,9 @@ class CMakeListsGenerator(BaseGenerator):
         self.cxx_standard: int | None = None
         self.cxx_standard_required: bool = True
         self.cxx_extensions: bool = False
+        self.c_standard: int | None = None
+        self.c_standard_required: bool = True
+        self.c_extensions: bool = False
 
         # Custom commands/content
         self.custom_sections: list[str] = []
@@ -93,6 +96,14 @@ class CMakeListsGenerator(BaseGenerator):
         self.cxx_standard = standard
         self.cxx_standard_required = required
         self.cxx_extensions = extensions
+
+    def set_c_standard(
+        self, standard: int, required: bool = True, extensions: bool = False
+    ) -> None:
+        """Set C standard for all targets."""
+        self.c_standard = standard
+        self.c_standard_required = required
+        self.c_extensions = extensions
 
     def add_variable(self, key: str, value: str, var_type=CMakeVar) -> None:
         """Add a variable to the CMakeLists.txt."""
@@ -139,6 +150,7 @@ class CMakeListsGenerator(BaseGenerator):
         link_libraries: list[str] | None = None,
         compile_definitions: list[str] | None = None,
         compile_options: list[str] | None = None,
+        link_options: list[str] | None = None,
     ) -> None:
         """Add an executable target."""
         self.executables[name] = {
@@ -147,6 +159,7 @@ class CMakeListsGenerator(BaseGenerator):
             "link_libraries": link_libraries or [],
             "compile_definitions": compile_definitions or [],
             "compile_options": compile_options or [],
+            "link_options": link_options or [],
         }
 
     def add_library(
@@ -158,6 +171,7 @@ class CMakeListsGenerator(BaseGenerator):
         link_libraries: list[str] | None = None,
         compile_definitions: list[str] | None = None,
         compile_options: list[str] | None = None,
+        link_options: list[str] | None = None,
     ) -> None:
         """Add a library target."""
         self.libraries[name] = {
@@ -167,6 +181,7 @@ class CMakeListsGenerator(BaseGenerator):
             "link_libraries": link_libraries or [],
             "compile_definitions": compile_definitions or [],
             "compile_options": compile_options or [],
+            "link_options": link_options or [],
         }
 
     def add_target(
@@ -229,13 +244,11 @@ class CMakeListsGenerator(BaseGenerator):
 
     def add_cflags(self, *entries, **kwargs) -> None:
         """Add global C compiler flags."""
-        for entry in entries:
-            self.cflags.add(entry)
+        self.cflags.extend(entries)
 
     def add_cxxflags(self, *entries, **kwargs) -> None:
         """Add global C++ compiler flags."""
-        for entry in entries:
-            self.cxxflags.add(entry)
+        self.cxxflags.extend(entries)
 
     def add_link_dirs(self, *entries, **kwargs) -> None:
         """Add global link directories."""
@@ -244,13 +257,11 @@ class CMakeListsGenerator(BaseGenerator):
 
     def add_ldlibs(self, *entries, **kwargs) -> None:
         """Add global link libraries."""
-        for entry in entries:
-            self.ldlibs.add(entry)
+        self.ldlibs.extend(entries)
 
     def add_ldflags(self, *entries, **kwargs) -> None:
         """Add global linker flags."""
-        for entry in entries:
-            self.ldflags.add(entry)
+        self.ldflags.extend(entries)
 
     def _write_header(self) -> None:
         """Write CMake header (minimum version, project)."""
@@ -275,7 +286,17 @@ class CMakeListsGenerator(BaseGenerator):
             self.write()
 
     def _write_standards(self) -> None:
-        """Write C++ standard settings."""
+        """Write C and C++ standard settings."""
+        if self.c_standard:
+            self.write("# C Standard")
+            self.write(f"set(CMAKE_C_STANDARD {self.c_standard})")
+            self.write(
+                f"set(CMAKE_C_STANDARD_REQUIRED {'ON' if self.c_standard_required else 'OFF'})"
+            )
+            self.write(
+                f"set(CMAKE_C_EXTENSIONS {'ON' if self.c_extensions else 'OFF'})"
+            )
+            self.write()
         if self.cxx_standard:
             self.write("# C++ Standard")
             self.write(f"set(CMAKE_CXX_STANDARD {self.cxx_standard})")
@@ -361,6 +382,10 @@ class CMakeListsGenerator(BaseGenerator):
         if self.libraries:
             self.write("# Libraries")
             for name, config in self.libraries.items():
+                # An INTERFACE library accepts only INTERFACE properties.
+                interface = config["lib_type"] == "INTERFACE"
+                public = "INTERFACE" if interface else "PUBLIC"
+                private = "INTERFACE" if interface else "PRIVATE"
                 self.write(
                     Cm.add_library(
                         name, *config["sources"], lib_type=config["lib_type"]
@@ -370,28 +395,35 @@ class CMakeListsGenerator(BaseGenerator):
                 if config["include_dirs"]:
                     self.write(
                         Cm.target_include_directories(
-                            name, *config["include_dirs"], visibility="PUBLIC"
+                            name, *config["include_dirs"], visibility=public
                         )
                     )
 
                 if config["link_libraries"]:
                     self.write(
                         Cm.target_link_libraries(
-                            name, *config["link_libraries"], visibility="PUBLIC"
+                            name, *config["link_libraries"], visibility=public
                         )
                     )
 
                 if config["compile_definitions"]:
                     self.write(
                         Cm.target_compile_definitions(
-                            name, *config["compile_definitions"], visibility="PUBLIC"
+                            name, *config["compile_definitions"], visibility=public
                         )
                     )
 
                 if config["compile_options"]:
                     self.write(
                         Cm.target_compile_options(
-                            name, *config["compile_options"], visibility="PRIVATE"
+                            name, *config["compile_options"], visibility=private
+                        )
+                    )
+
+                if config["link_options"]:
+                    self.write(
+                        Cm.target_link_options(
+                            name, *config["link_options"], visibility=private
                         )
                     )
 
@@ -429,6 +461,13 @@ class CMakeListsGenerator(BaseGenerator):
                     self.write(
                         Cm.target_compile_options(
                             name, *config["compile_options"], visibility="PRIVATE"
+                        )
+                    )
+
+                if config["link_options"]:
+                    self.write(
+                        Cm.target_link_options(
+                            name, *config["link_options"], visibility="PRIVATE"
                         )
                     )
 

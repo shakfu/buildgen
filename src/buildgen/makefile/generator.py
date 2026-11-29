@@ -45,6 +45,7 @@ class MakefileGenerator(BaseGenerator):
         self.conditionals: UniqueList = UniqueList()
         self.phony: UniqueList = UniqueList()
         self.clean: UniqueList = UniqueList()
+        self.target_variables: list[str] = []
         self.writer = MakefileWriter(path)
 
     def write(self, text: str | None = None) -> None:
@@ -116,14 +117,17 @@ class MakefileGenerator(BaseGenerator):
         _list = getattr(self, attr)
         if not test_func:
             test_func = always_true
+        # Directory lists are sets; flag lists keep repeats (see BaseGenerator).
+        unique = isinstance(_list, UniqueList)
         for entry in entries:
             if not test_func(entry):
                 raise ValueError(f"Invalid entry for {attr}: {entry}")
-            if entry in _list:
+            item = f"{prefix}{entry}"
+            if unique and item in _list:
                 if self.strict:
                     raise ValueError(f"entry: {entry} already exists in {attr} list")
                 continue
-            _list.append(f"{prefix}{entry}")
+            _list.append(item)
         for key, value in kwargs.items():
             if not test_func(value):
                 raise ValueError(f"Invalid value for {attr} variable {key}: {value}")
@@ -190,6 +194,12 @@ class MakefileGenerator(BaseGenerator):
         if _target in self.targets:
             raise ValueError(f"target: '{_target}' already exists in `targets` list")
         self.targets.append(_target)
+
+    def add_target_variable(self, target: str, key: str, value: str) -> None:
+        """Append *value* to *key* for *target* only (``target: KEY += value``)."""
+        if not target or not key:
+            raise ValueError("target and key are required")
+        self.target_variables.append(f"{target}: {key} += {value}")
 
     def add_pattern_rule(self, target_pattern: str, source_pattern: str, recipe: str):
         """Add a pattern rule to the Makefile (e.g., %.o: %.cpp)."""
@@ -311,12 +321,11 @@ class MakefileGenerator(BaseGenerator):
         if self.cc:
             self.write(f"CC = {self.cc}")
         self.write(f"CXX = {self.cxx}")
-        if self.cflags:
-            cflags = " ".join(self.cflags)
-            self.write(f"CFLAGS += {cflags} $(INCLUDEDIRS)")
-        if self.cxxflags:
-            cxxflags = " ".join(self.cxxflags)
-            self.write(f"CXXFLAGS += {cxxflags} $(INCLUDEDIRS)")
+        # These lines are the only route from INCLUDEDIRS to the compiler, so
+        # they are written even when no flags were added.
+        if self.cflags or self.cc:
+            self.write(f"CFLAGS += {' '.join([*self.cflags, '$(INCLUDEDIRS)'])}")
+        self.write(f"CXXFLAGS += {' '.join([*self.cxxflags, '$(INCLUDEDIRS)'])}")
         if self.ldflags or self.link_dirs:
             ldflags = " ".join(self.ldflags)
             self.write(f"LDFLAGS += {ldflags} $(LINKDIRS)")
@@ -367,6 +376,11 @@ class MakefileGenerator(BaseGenerator):
         """
         for target in self.targets:
             self.write(target)
+            self.write()
+        if self.target_variables:
+            self.write("# Target-specific variables")
+            for assignment in self.target_variables:
+                self.write(assignment)
             self.write()
 
     def _write_clean(self) -> None:

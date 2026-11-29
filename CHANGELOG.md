@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.7.0]
+
+### Fixed
+
+- **Generated Makefiles could not build a library and an executable using it.** `$(INCLUDEDIRS)` reached the compiler only through a `CXXFLAGS +=` line that was written when some other flag existed, so `include_dirs` alone were dropped. A project library in `link_libraries` became `-lmylib` with no `-L` and no prerequisite, so the link failed, and raced under `make -j`. Project libraries are now prerequisites linked by path, with their own `link_libraries` following transitively; a link cycle raises `ValueError`.
+
+- **Per-target settings reach the Makefile.** `include_dirs`, `compile_definitions`, and `compile_options` were read only by the CMake generator. They are now variables on each object file. Target-level variables were the alternative, but make passes them to every prerequisite, so an executable's definitions would reach the libraries it builds. A library's include dirs and definitions also apply to targets linking it, matching the `PUBLIC` visibility of the CMake output. Per-target `link_options` were dropped by both generators; they now reach the link line and `target_link_options()`.
+
+- **Repeated flags were collapsed.** Flag lists deduplicated their entries, so `-framework Cocoa -framework Metal` became `-framework Cocoa Metal` in both generators; `-include`, `-Xlinker`, and `-arch` broke the same way. Flags are now plain lists. Include and link directories still deduplicate, and `strict` now detects a duplicate directory, which it missed by comparing `include` with `-Iinclude`.
+
+- **Target `type` is case-insensitive everywhere.** Validation lowercased it and the generators did not, so `"Executable"` validated and then became a Makefile target with no rule and `add_library(... STATIC)` in CMake.
+
+- **`object` and `interface` targets broke both generators.** The Makefile listed them in `all` with no rule, so make failed. CMake set `PUBLIC` properties on an `INTERFACE` library, which it rejects at configure time; interface libraries now use `INTERFACE` for every property. In the Makefile, an object library builds its objects and adds them to targets that link it directly, as CMake does. An interface library adds its include dirs, definitions, and link libraries to targets that link it. An unknown target type now raises `ValueError` instead of being skipped.
+
+- **`c_standard` reached the Makefile but not CMake.** It now sets `CMAKE_C_STANDARD` and `CMAKE_C_STANDARD_REQUIRED`.
+
+- **`from buildgen import TargetConfig, DependencyConfig` failed**, though the README's Python API example uses it. Both names are now exported.
+
+- **Wrong-typed config values crashed instead of being reported.** `{"name": 5}` failed with `'int' object has no attribute 'isidentifier'`, and `"targets": "abc"` iterated the string. `ProjectConfig.from_dict` now checks every field's type first and raises one `ValueError` listing each error by path (`targets[0].sources must be a list of strings`); `buildgen validate` prints one per line. A stdlib checker over a field table, not `jsonschema`, which would add four runtime dependencies, one of them compiled. YAML numbers in version-like fields (`version: 1.0`), digit strings for standards, and numeric `variables` values are still accepted and converted to the stored type.
+
 ## [0.6.0]
 
 ### Added

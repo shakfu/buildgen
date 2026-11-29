@@ -11,37 +11,165 @@ from typing import Any
 from buildgen.common import versions
 from buildgen.common.utils import PathLike
 
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _is_str_list(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(v, str) for v in value)
+
+
+def _is_scalar_map(value: Any) -> bool:
+    return isinstance(value, dict) and all(
+        isinstance(k, str) and (isinstance(v, str) or _is_number(v))
+        for k, v in value.items()
+    )
+
+
+# (predicate, description) per kind of field. YAML reads `version: 1.0` as a
+# float, so version-like fields accept numbers and from_dict converts them.
+_Kind = tuple[Any, str]
+_STR: _Kind = (lambda v: isinstance(v, str), "a string")
+_OPT_STR: _Kind = (lambda v: v is None or isinstance(v, str), "a string or null")
+_VERSION: _Kind = (lambda v: isinstance(v, str) or _is_number(v), "a version string")
+_OPT_VERSION: _Kind = (lambda v: v is None or _VERSION[0](v), "a version string")
+_STANDARD: _Kind = (
+    lambda v: (
+        v is None
+        or (isinstance(v, int) and not isinstance(v, bool))
+        or (isinstance(v, str) and v.isdigit())
+    ),
+    "an integer",
+)
+_BOOL: _Kind = (lambda v: isinstance(v, bool), "true or false")
+_STR_LIST: _Kind = (_is_str_list, "a list of strings")
+_SCALAR_MAP: _Kind = (_is_scalar_map, "a mapping of names to strings")
+
+_TARGET_FIELDS: dict[str, _Kind] = {
+    "name": _STR,
+    "type": _STR,
+    "sources": _STR_LIST,
+    "include_dirs": _STR_LIST,
+    "link_libraries": _STR_LIST,
+    "compile_definitions": _STR_LIST,
+    "compile_options": _STR_LIST,
+    "link_options": _STR_LIST,
+    "install": _BOOL,
+}
+_DEPENDENCY_FIELDS: dict[str, _Kind] = {
+    "name": _STR,
+    "version": _OPT_VERSION,
+    "required": _BOOL,
+    "components": _STR_LIST,
+    "git_repository": _OPT_STR,
+    "git_tag": _OPT_VERSION,
+    "url": _OPT_STR,
+    "provider": _OPT_STR,
+}
+_PROFILE_FIELDS: dict[str, _Kind] = {
+    "cc": _OPT_STR,
+    "cxx": _OPT_STR,
+    "compile_options": _STR_LIST,
+    "link_options": _STR_LIST,
+    "cmake_variables": _SCALAR_MAP,
+    "toolchain_file": _OPT_STR,
+}
+# Scalar and list fields only; targets, dependencies, and profiles are checked
+# item by item.
+_PROJECT_FIELDS: dict[str, _Kind] = {
+    "name": _STR,
+    "version": _VERSION,
+    "description": _STR,
+    "languages": _STR_LIST,
+    "cxx_standard": _STANDARD,
+    "c_standard": _STANDARD,
+    "cc": _STR,
+    "cxx": _STR,
+    "include_dirs": _STR_LIST,
+    "link_dirs": _STR_LIST,
+    "compile_definitions": _STR_LIST,
+    "compile_options": _STR_LIST,
+    "link_options": _STR_LIST,
+    "variables": _SCALAR_MAP,
+    "cmake_minimum_version": _VERSION,
+    "install_prefix": _OPT_STR,
+    "profile": _OPT_STR,
+}
+
 # Top-level keys from_dict reads. A key outside this set is a typo or a stale
 # field, and validate() reports it rather than dropping it silently.
-CONFIG_KEYS = frozenset(
-    {
-        "name",
-        "version",
-        "description",
-        "languages",
-        "cxx_standard",
-        "c_standard",
-        "cc",
-        "cxx",
-        "include_dirs",
-        "link_dirs",
-        "compile_definitions",
-        "compile_options",
-        "link_options",
-        "targets",
-        "dependencies",
-        "variables",
-        "cmake_minimum_version",
-        "install_prefix",
-        "profiles",
-        "profile",
-    }
-)
+CONFIG_KEYS = frozenset({*_PROJECT_FIELDS, "targets", "dependencies", "profiles"})
+
+
+def _field_errors(data: dict, fields: dict[str, _Kind], path: str) -> list[str]:
+    errors = [
+        f"{path}{key} must be {kind}"
+        for key, (ok, kind) in fields.items()
+        if key in data and not ok(data[key])
+    ]
+    if "name" in fields and "name" not in data:
+        errors.insert(0, f"{path}name is required")
+    return errors
+
+
+def _items_errors(
+    data: dict,
+    key: str,
+    fields: dict[str, _Kind],
+    allow: tuple[type, ...] = (),
+    shape: str = "a mapping",
+) -> list[str]:
+    """Errors for a list of mappings at *key*; *allow* types pass unchecked."""
+    items = data.get(key, [])
+    if not isinstance(items, list):
+        return [f"{key} must be a list"]
+    errors: list[str] = []
+    for index, item in enumerate(items):
+        if isinstance(item, dict):
+            errors.extend(_field_errors(item, fields, f"{key}[{index}]."))
+        elif not isinstance(item, allow):
+            errors.append(f"{key}[{index}] must be {shape}")
+    return errors
+
+
+def config_type_errors(data: Any) -> list[str]:
+    """Return errors for values of the wrong type in raw config *data*.
+
+    from_dict runs this first, so a wrong type is reported by its path instead
+    of failing later as an AttributeError.
+    """
+    if not isinstance(data, dict):
+        return ["configuration must be a mapping"]
+    errors = _field_errors(data, _PROJECT_FIELDS, "")
+    errors += _items_errors(data, "targets", _TARGET_FIELDS, allow=(TargetConfig,))
+    errors += _items_errors(
+        data, "dependencies", _DEPENDENCY_FIELDS, (str,), "a string or a mapping"
+    )
+    profiles = data.get("profiles", {})
+    if not isinstance(profiles, dict):
+        errors.append("profiles must be a mapping")
+    else:
+        for name, profile in profiles.items():
+            if isinstance(profile, dict):
+                errors += _field_errors(profile, _PROFILE_FIELDS, f"profiles.{name}.")
+            else:
+                errors.append(f"profiles.{name} must be a mapping")
+    return errors
+
 
 # Source extensions that decide which compiler drives a translation unit.
 # Anything not listed here is left to make's implicit rules.
 C_SOURCE_EXTENSIONS = frozenset({".c"})
 CXX_SOURCE_EXTENSIONS = frozenset({".cpp", ".cc", ".cxx", ".c++", ".cp"})
+
+
+def _opt_str(value: Any) -> str | None:
+    return None if value is None else str(value)
+
+
+def _opt_int(value: Any) -> int | None:
+    return None if value is None else int(value)
 
 
 def _link_flag(name: str, *, lower: bool = False) -> str:
@@ -72,6 +200,11 @@ class TargetConfig:
     compile_options: list[str] = field(default_factory=list)
     link_options: list[str] = field(default_factory=list)
     install: bool = False
+
+    def __post_init__(self) -> None:
+        # Lowercased once so validation and both generators read one spelling.
+        if isinstance(self.target_type, str):
+            self.target_type = self.target_type.lower()
 
     @classmethod
     def from_dict(cls, data: dict) -> "TargetConfig":
@@ -114,11 +247,11 @@ class DependencyConfig:
             return cls(name=data)
         return cls(
             name=data["name"],
-            version=data.get("version"),
+            version=_opt_str(data.get("version")),
             required=data.get("required", True),
             components=data.get("components", []),
             git_repository=data.get("git_repository"),
-            git_tag=data.get("git_tag"),
+            git_tag=_opt_str(data.get("git_tag")),
             url=data.get("url"),
             provider=data.get("provider"),
         )
@@ -153,7 +286,9 @@ class ToolchainProfile:
             cxx=data.get("cxx"),
             compile_options=data.get("compile_options", []),
             link_options=data.get("link_options", []),
-            cmake_variables=data.get("cmake_variables", {}),
+            cmake_variables={
+                k: str(v) for k, v in data.get("cmake_variables", {}).items()
+            },
             toolchain_file=data.get("toolchain_file"),
         )
 
@@ -201,7 +336,14 @@ class ProjectConfig:
 
     @classmethod
     def from_dict(cls, data: dict) -> "ProjectConfig":
-        """Create ProjectConfig from dictionary."""
+        """Create ProjectConfig from dictionary.
+
+        Raises:
+            ValueError: If a value has the wrong type (see config_type_errors).
+        """
+        errors = config_type_errors(data)
+        if errors:
+            raise ValueError("Invalid project configuration: " + "; ".join(errors))
         targets = [
             TargetConfig.from_dict(t) if isinstance(t, dict) else t
             for t in data.get("targets", [])
@@ -216,11 +358,11 @@ class ProjectConfig:
 
         return cls(
             name=data["name"],
-            version=data.get("version", "1.0.0"),
+            version=str(data.get("version", "1.0.0")),
             description=data.get("description", ""),
             languages=data.get("languages", ["CXX"]),
-            cxx_standard=data.get("cxx_standard"),
-            c_standard=data.get("c_standard"),
+            cxx_standard=_opt_int(data.get("cxx_standard")),
+            c_standard=_opt_int(data.get("c_standard")),
             cc=data.get("cc", "gcc"),
             cxx=data.get("cxx", "g++"),
             include_dirs=data.get("include_dirs", []),
@@ -230,8 +372,8 @@ class ProjectConfig:
             link_options=data.get("link_options", []),
             targets=targets,
             dependencies=dependencies,
-            variables=data.get("variables", {}),
-            cmake_minimum_version=data.get("cmake_minimum_version", "3.16"),
+            variables={k: str(v) for k, v in data.get("variables", {}).items()},
+            cmake_minimum_version=str(data.get("cmake_minimum_version", "3.16")),
             install_prefix=data.get("install_prefix"),
             profiles=profiles,
             profile=data.get("profile"),
@@ -278,7 +420,7 @@ class ProjectConfig:
             if target.name in names:
                 errors.append(f"duplicate target name: {target.name}")
             names.add(target.name)
-            if target.target_type.lower() not in valid_types:
+            if target.target_type not in valid_types:
                 errors.append(f"targets[{index}].type is invalid: {target.target_type}")
         valid_providers = {None, "system", "cmake", "fetchcontent"}
         for index, dep in enumerate(self.dependencies):
@@ -430,16 +572,49 @@ class ProjectConfig:
     @staticmethod
     def _emitted_target_name(target: TargetConfig) -> str:
         """Name of the file a target produces (libraries gain lib/.a/.so)."""
-        if target.target_type in ("static", "STATIC"):
+        if target.target_type == "static":
             return f"lib{target.name}.a"
-        if target.target_type in ("shared", "SHARED"):
+        if target.target_type == "shared":
             return f"lib{target.name}.so"
         return target.name
 
-    def _target_is_c_only(self, target: TargetConfig) -> bool:
-        """True when every source in *target* is C."""
-        suffixes = {Path(src).suffix for src in target.sources}
+    @staticmethod
+    def _objects(target: TargetConfig) -> list[str]:
+        """Object files compiled from *target*'s sources."""
+        return [src.rsplit(".", 1)[0] + ".o" for src in target.sources]
+
+    @staticmethod
+    def _is_c_only(targets: list[TargetConfig]) -> bool:
+        """True when every source in *targets* is C."""
+        suffixes = {Path(src).suffix for t in targets for src in t.sources}
         return bool(suffixes) and suffixes <= C_SOURCE_EXTENSIONS
+
+    def _linked_libraries(self, target: TargetConfig) -> list[TargetConfig]:
+        """Project libraries of any kind *target* links, transitively, in link order.
+
+        Each library precedes the libraries it depends on, as a static link
+        requires. Raises ValueError on a link cycle.
+        """
+        libraries = {t.name: t for t in self.targets if t.target_type != "executable"}
+        order: list[TargetConfig] = []
+        done: set[str] = set()
+        visiting = {target.name}
+
+        def visit(node: TargetConfig) -> None:
+            for name in node.link_libraries:
+                dep = libraries.get(name)
+                if dep is None or name in done:
+                    continue
+                if name in visiting:
+                    raise ValueError(f"link cycle through target {name}")
+                visiting.add(name)
+                visit(dep)
+                visiting.discard(name)
+                done.add(name)
+                order.append(dep)
+
+        visit(target)
+        return order[::-1]
 
     def generate_makefile(self, output_path: PathLike = "Makefile") -> None:
         """Generate Makefile from project configuration."""
@@ -513,41 +688,99 @@ class ProjectConfig:
         clean_files = []
         phony_targets = ["all", "clean"]
 
-        all_targets = [self._emitted_target_name(t) for t in self.targets]
-        gen.add_target("all", deps=all_targets)
+        # An object library builds only its objects; an interface library
+        # builds nothing.
+        all_targets: list[str] = []
+        for t in self.targets:
+            if t.target_type == "object":
+                all_targets.extend(self._objects(t))
+            elif t.target_type != "interface":
+                all_targets.append(self._emitted_target_name(t))
+        if all_targets:
+            gen.add_target("all", deps=all_targets)
+        else:
+            gen.add_target("all", "@:")
 
         for target in self.targets:
-            # Object files
-            objects = []
-            for src in target.sources:
-                obj = src.rsplit(".", 1)[0] + ".o"
-                objects.append(obj)
-                clean_files.append(obj)
+            # CMake does not compile an interface library's sources either.
+            if target.target_type == "interface":
+                continue
+            linked = self._linked_libraries(target)
+            scope = (target, *linked)
 
-            # A C-only target links with the C driver; anything containing C++
-            # needs the C++ driver to pull in the standard library.
-            if has_c and self._target_is_c_only(target):
+            # Library include dirs and definitions are PUBLIC (INTERFACE for an
+            # interface library) in the CMake output, so targets linking a
+            # library compile with them too.
+            compile_flags = [
+                *(f"-I{d}" for t in scope for d in t.include_dirs),
+                *(f"-D{d}" for t in scope for d in t.compile_definitions),
+                *target.compile_options,
+            ]
+
+            # Per-object variables, not per-target ones: make would pass a
+            # target's variables on to every prerequisite, libraries included.
+            objects = self._objects(target)
+            clean_files.extend(objects)
+            if compile_flags:
+                for src, obj in zip(target.sources, objects, strict=True):
+                    is_c = Path(src).suffix in C_SOURCE_EXTENSIONS
+                    key = "CFLAGS" if is_c else "CXXFLAGS"
+                    gen.add_target_variable(obj, key, " ".join(compile_flags))
+            if target.target_type == "object":
+                continue
+
+            # A C-only link uses the C driver; C++ anywhere in the target or
+            # the libraries it links needs the C++ driver's standard library.
+            if has_c and self._is_c_only(list(scope)):
                 driver, flags = "$(CC)", "$(CFLAGS)"
             else:
                 driver, flags = "$(CXX)", "$(CXXFLAGS)"
 
-            # Link command
+            # Project libraries are prerequisites: make builds them first and
+            # $^ links them by path. Their external libraries follow them. As
+            # in CMake, an object library's objects go only into targets that
+            # link it directly.
+            by_name = {t.name: t for t in linked}
+            direct_objects = [
+                obj
+                for lib in dict.fromkeys(target.link_libraries)
+                if lib in by_name and by_name[lib].target_type == "object"
+                for obj in self._objects(by_name[lib])
+            ]
+            archives = [
+                self._emitted_target_name(t)
+                for t in linked
+                if t.target_type in ("static", "shared")
+            ]
+            prereqs = objects + direct_objects + archives
+            internal = {t.name for t in linked}
+            link_libs = [
+                _link_flag(lib)
+                for t in scope
+                for lib in t.link_libraries
+                if lib not in internal
+            ]
+            link_opts = list(target.link_options)
+            if any(t.target_type == "shared" for t in linked):
+                link_opts.append("-Wl,-rpath,$(CURDIR)")
+            link_tail = " ".join(
+                ["-o $@ $^ $(LDFLAGS)", *link_opts, "$(LDLIBS)", *link_libs]
+            )
+
+            name = self._emitted_target_name(target)
             if target.target_type == "executable":
-                link_libs = " ".join(_link_flag(lib) for lib in target.link_libraries)
-                recipe = f"{driver} {flags} -o $@ $^ $(LDFLAGS) $(LDLIBS) {link_libs}"
-                gen.add_target(target.name, recipe.rstrip(), deps=objects)
-                clean_files.append(target.name)
-            elif target.target_type in ("static", "STATIC"):
+                recipe = f"{driver} {flags} {link_tail}"
+            elif target.target_type == "static":
                 recipe = "$(AR) rcs $@ $^"
-                lib_name = f"lib{target.name}.a"
-                gen.add_target(lib_name, recipe, deps=objects)
-                clean_files.append(lib_name)
-            elif target.target_type in ("shared", "SHARED"):
-                link_libs = " ".join(_link_flag(lib) for lib in target.link_libraries)
-                recipe = f"{driver} -shared -o $@ $^ $(LDFLAGS) $(LDLIBS) {link_libs}"
-                lib_name = f"lib{target.name}.so"
-                gen.add_target(lib_name, recipe.rstrip(), deps=objects)
-                clean_files.append(lib_name)
+                prereqs = objects + direct_objects
+            elif target.target_type == "shared":
+                recipe = f"{driver} -shared {link_tail}"
+            else:
+                raise ValueError(
+                    f"target {target.name}: unknown type {target.target_type}"
+                )
+            gen.add_target(name, recipe, deps=prereqs)
+            clean_files.append(name)
 
         # Pattern rules, one per source extension actually used
         for ext in cxx_exts:
@@ -578,9 +811,10 @@ class ProjectConfig:
             languages=self.languages,
         )
 
-        # C++ standard
         if self.cxx_standard:
             gen.set_cxx_standard(self.cxx_standard)
+        if self.c_standard:
+            gen.set_c_standard(self.c_standard)
 
         # Variables
         for key, value in self.variables.items():
@@ -643,6 +877,7 @@ class ProjectConfig:
                     link_libraries=target.link_libraries or None,
                     compile_definitions=definitions or None,
                     compile_options=options or None,
+                    link_options=target.link_options or None,
                 )
             else:
                 lib_type = target.target_type.upper()
@@ -656,6 +891,7 @@ class ProjectConfig:
                     link_libraries=target.link_libraries or None,
                     compile_definitions=definitions or None,
                     compile_options=options or None,
+                    link_options=target.link_options or None,
                 )
 
             if target.install:

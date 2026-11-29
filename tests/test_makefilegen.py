@@ -139,8 +139,17 @@ class TestMakefileGenerator:
         assert generator.path == temp_makefile
         assert isinstance(generator.vars, dict)
         assert isinstance(generator.targets, UniqueList)
-        assert isinstance(generator.cflags, UniqueList)
-        assert isinstance(generator.cxxflags, UniqueList)
+        assert isinstance(generator.include_dirs, UniqueList)
+        assert isinstance(generator.link_dirs, UniqueList)
+
+    def test_flags_keep_repeats_dirs_do_not(self, temp_makefile):
+        """A repeated flag token is often an argument (`-framework A -framework B`)."""
+        generator = MakefileGenerator(temp_makefile, strict=True)
+        generator.add_ldflags("-framework", "Cocoa", "-framework", "Metal")
+        assert generator.ldflags == ["-framework", "Cocoa", "-framework", "Metal"]
+        generator.add_include_dirs("$(HOME)")
+        with pytest.raises(ValueError, match="already exists"):
+            generator.add_include_dirs("$(HOME)")
 
     def test_add_variable(self, temp_makefile):
         """Test adding variables"""

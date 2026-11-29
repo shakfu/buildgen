@@ -733,14 +733,11 @@ def cmd_doctor(args: argparse.Namespace) -> None:
 
 def cmd_validate(args: argparse.Namespace) -> None:
     """Validate a project configuration without generating files."""
-    from buildgen.common.project import ProjectConfig
+    from buildgen.common.project import ProjectConfig, config_type_errors
 
     path = Path(args.config)
     data = _load_configurable_config(path)
-    if "name" not in data:
-        print(f"{path}: name is required", file=sys.stderr)
-        raise SystemExit(1)
-    errors = ProjectConfig.from_dict(data).validate(data)
+    errors = config_type_errors(data) or ProjectConfig.from_dict(data).validate(data)
     if errors:
         for error in errors:
             print(f"{path}: {error}", file=sys.stderr)

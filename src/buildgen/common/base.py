@@ -24,11 +24,13 @@ class BaseGenerator(ABC):
         self.vars: dict[str, object] = {}
         self.var_order: UniqueList = UniqueList()
         self.include_dirs: UniqueList = UniqueList()
-        self.cflags: UniqueList = UniqueList()
-        self.cxxflags: UniqueList = UniqueList()
         self.link_dirs: UniqueList = UniqueList()
-        self.ldlibs: UniqueList = UniqueList()
-        self.ldflags: UniqueList = UniqueList()
+        # Plain lists: a repeated token is often an argument, as in
+        # `-framework A -framework B`, so deduplicating corrupts the flags.
+        self.cflags: list[str] = []
+        self.cxxflags: list[str] = []
+        self.ldlibs: list[str] = []
+        self.ldflags: list[str] = []
         self.targets: UniqueList = UniqueList()
 
     @abstractmethod

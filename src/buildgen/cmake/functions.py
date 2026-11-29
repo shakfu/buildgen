@@ -186,6 +186,16 @@ class Cm:
         return f"target_compile_options({target} {visibility} {opts})"
 
     @staticmethod
+    def target_link_options(
+        target: str,
+        *options: str,
+        visibility: str = "PUBLIC",
+    ) -> str:
+        """target_link_options() command."""
+        opts = " ".join(options)
+        return f"target_link_options({target} {visibility} {opts})"
+
+    @staticmethod
     def target_compile_features(
         target: str,
         *features: str,

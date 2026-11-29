@@ -134,8 +134,18 @@ the one that has to make language decisions explicitly:
 
 - `languages`, the source file extensions, and `c_standard` / `cxx_standard`
   decide which pattern rules and `-std=` flags are emitted. A target whose
-  sources are all `.c` links with `$(CC)`; anything containing C++ links with
-  `$(CXX)`.
+  sources, and those of the project libraries it links, are all `.c` links
+  with `$(CC)`; anything containing C++ links with `$(CXX)`.
+- A `link_libraries` entry naming a `static` or `shared` target in the same
+  project becomes a prerequisite linked by path, transitively. As in the CMake
+  output, that library's `include_dirs` and `compile_definitions` also apply to
+  the targets linking it. Linking a project `shared` library adds
+  `-Wl,-rpath,$(CURDIR)`.
+- Per-target `include_dirs`, `compile_definitions`, and `compile_options` are
+  emitted as variables on each object file, so they do not reach other targets.
+- An `object` target builds only its objects, which are linked into targets
+  that name it directly. An `interface` target builds nothing; its settings
+  apply to targets that link it.
 - Declaring any `shared` target adds `-fPIC` to every compile, because objects
   are built by a single global pattern rule.
 - Library names are normalized on the way to the link line: a CMake-style
