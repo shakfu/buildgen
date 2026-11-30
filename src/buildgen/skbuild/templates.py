@@ -45,7 +45,7 @@ PY_PLAIN_TYPES = {
 # Rust extensions built by maturin: no CMakeLists.txt, a Cargo.toml instead.
 MATURIN_TYPES = {
     "py/maturin": "Python extension in Rust using PyO3 and maturin",
-    "py/maturin-flex": "maturin extension with configurable bindings and Rust tests",
+    "py/maturin-flex": "maturin extension with configurable bindings & Rust tests",
 }
 
 # Mapping of template type to output file structure

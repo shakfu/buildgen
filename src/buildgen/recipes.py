@@ -226,7 +226,7 @@ RECIPES: dict[str, Recipe] = {
     ),
     "py/maturin-flex": Recipe(
         name="py/maturin-flex",
-        description="maturin extension with configurable bindings and Rust tests",
+        description="maturin extension with configurable bindings & Rust tests",
         category="py",
         variant="maturin-flex",
         build_system="maturin",
