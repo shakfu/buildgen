@@ -1,11 +1,37 @@
 """Makefile generator class."""
 
 import re
+import shlex
 from pathlib import Path
 
 from buildgen.common.base import BaseGenerator
 from buildgen.common.utils import PathLike, TestFunc, UniqueList, always_true
 from buildgen.makefile.variables import Var
+
+
+def rule_path(path: str) -> str:
+    """Return *path* as a rule target or prerequisite, spaces escaped.
+
+    Raises ValueError for a ``;``, which ends a rule's prerequisite list.
+    """
+    if ";" in path:
+        raise ValueError(f"make cannot express a rule path containing ';': {path!r}")
+    return path.replace(" ", "\\ ")
+
+
+# Make variables that expand to a directory, which may contain a space.
+_DIR_VARS = ("$(CURDIR)", "$(PWD)", "$(HOME)")
+
+
+def shell_path(path: str) -> str:
+    """Return *path* as one shell word, single-quoted if it may split."""
+    if (
+        ";" in path
+        or any(c.isspace() for c in path)
+        or any(v in path for v in _DIR_VARS)
+    ):
+        return shlex.quote(path)
+    return path
 
 
 class MakefileWriter:
@@ -122,7 +148,7 @@ class MakefileGenerator(BaseGenerator):
         for entry in entries:
             if not test_func(entry):
                 raise ValueError(f"Invalid entry for {attr}: {entry}")
-            item = f"{prefix}{entry}"
+            item = f"{prefix}{shell_path(entry)}" if prefix else entry
             if unique and item in _list:
                 if self.strict:
                     raise ValueError(f"entry: {entry} already exists in {attr} list")

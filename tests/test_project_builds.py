@@ -6,6 +6,7 @@ header or link a project library. These tests build and run the output.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -51,7 +52,11 @@ def _build_with_cmake(root: Path, config: ProjectConfig, exe: str) -> str:
     config.generate_cmake(root / "CMakeLists.txt")
     _run([CMAKE, "-S", ".", "-B", "build"], root)  # type: ignore[list-item]
     _run([CMAKE, "--build", "build"], root)  # type: ignore[list-item]
-    return _run([str(root / "build" / exe)], root).stdout.strip()
+    # Multi-config generators (Visual Studio) build into build/<Config>/.
+    dirs = os.pathsep.join(str(root / "build" / d) for d in ("", "Debug"))
+    path = shutil.which(exe, path=dirs)
+    assert path, f"{exe} not found in {dirs}"
+    return _run([path], root).stdout.strip()
 
 
 # One header dir, set globally; a static library linked by an executable.
@@ -345,3 +350,126 @@ def test_c_standard_reaches_cmake(tmp_path):
 
 def test_readme_api_names_import():
     from buildgen import DependencyConfig, ProjectConfig, TargetConfig  # noqa: F401
+
+
+def test_cmake_paths_use_forward_slashes(tmp_path):
+    """CMake reads a backslash as an escape, so C:\\Users fails to parse."""
+    config = ProjectConfig(
+        name="winpath",
+        include_dirs=["C:\\Users\\inc"],
+        link_dirs=["C:\\Users\\lib"],
+        targets=[
+            TargetConfig(name="app", sources=["src\\main.c"], include_dirs=["a\\b"]),
+        ],
+    )
+    config.generate_cmake(tmp_path / "CMakeLists.txt")
+    content = (tmp_path / "CMakeLists.txt").read_text()
+    assert "\\" not in content
+    assert "include_directories(C:/Users/inc)" in content
+    assert "link_directories(C:/Users/lib)" in content
+    assert "add_executable(app src/main.c)" in content
+    assert "PRIVATE a/b)" in content
+
+
+def test_cmake_quotes_paths_with_spaces(tmp_path):
+    """Unquoted, CMake splits a path on whitespace into two arguments."""
+    config = ProjectConfig(
+        name="spaces",
+        include_dirs=["C:\\Program Files\\inc", '"already quoted"'],
+        targets=[
+            TargetConfig(name="app", sources=["my src/main.c"], include_dirs=["x (y)"]),
+        ],
+    )
+    config.generate_cmake(tmp_path / "CMakeLists.txt")
+    content = (tmp_path / "CMakeLists.txt").read_text()
+    assert '"C:/Program Files/inc"' in content
+    assert '"already quoted"' in content
+    assert 'add_executable(app "my src/main.c")' in content
+    assert 'PRIVATE "x (y)")' in content
+
+
+# The transitive project, with a space in every directory: the project root,
+# the sources, a global include dir (absolute) and a target include dir.
+SPACED_TREE = {
+    "my inc/base.h": "int base();\n",
+    "my src/base.cpp": '#include "base.h"\nint base() { return 40; }\n',
+    "my src/mid.cpp": (
+        "#include <string>\n"
+        '#include "base.h"\n'
+        'extern "C" int mid(void) { return base() + (int)std::string("ab").size(); }\n'
+    ),
+    "my src/main.c": (
+        '#include <stdio.h>\nint mid(void);\nint main(void) { printf("%d\\n", mid()); '
+        "return 0; }\n"
+    ),
+}
+
+
+def _spaced_config(root: Path) -> ProjectConfig:
+    return ProjectConfig(
+        name="spaced",
+        languages=["C", "CXX"],
+        include_dirs=[str(root / "my inc")],
+        targets=[
+            TargetConfig(name="app", sources=["my src/main.c"], link_libraries=["mid"]),
+            TargetConfig(
+                name="mid",
+                target_type="shared",
+                sources=["my src/mid.cpp"],
+                link_libraries=["base"],
+            ),
+            TargetConfig(
+                name="base",
+                target_type="static",
+                sources=["my src/base.cpp"],
+                include_dirs=["my inc"],
+            ),
+        ],
+    )
+
+
+@needs_toolchain
+def test_paths_with_spaces_build_with_make(tmp_path):
+    root = tmp_path / "my project"
+    _write_tree(root, SPACED_TREE)
+    assert _build_with_make(root, _spaced_config(root), "app") == "42"
+
+
+@needs_toolchain
+@needs_cmake
+def test_paths_with_spaces_build_with_cmake(tmp_path):
+    root = tmp_path / "my project"
+    _write_tree(root, SPACED_TREE)
+    assert _build_with_cmake(root, _spaced_config(root), "app") == "42"
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("sources", ["a;b.c"]), ("include_dirs", ["a;b"])],
+)
+@pytest.mark.parametrize("backend", ["generate_cmake", "generate_makefile"])
+def test_semicolon_in_path_is_rejected(tmp_path, backend, field, value):
+    """CMake splits lists on ';' and make ends a rule's prerequisites at one."""
+    target = TargetConfig(name="app", sources=["main.c"])
+    setattr(target, field, value)
+    config = ProjectConfig(name="semi", targets=[target])
+    if backend == "generate_makefile" and field == "include_dirs":
+        # A make -I flag is a shell word, so quoting carries the ';'.
+        getattr(config, backend)(tmp_path / "out")
+        assert "-I'a;b'" in (tmp_path / "out").read_text()
+        return
+    with pytest.raises(ValueError, match="';'"):
+        getattr(config, backend)(tmp_path / "out")
+
+
+def test_cmake_shared_library_exports_all_symbols(tmp_path):
+    """MSVC writes no import library for a DLL without exports."""
+    config = ProjectConfig(
+        name="dll",
+        targets=[TargetConfig(name="mid", target_type="shared", sources=["m.c"])],
+    )
+    config.generate_cmake(tmp_path / "CMakeLists.txt")
+    content = (tmp_path / "CMakeLists.txt").read_text()
+    assert (
+        "set_target_properties(mid PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)" in content
+    )

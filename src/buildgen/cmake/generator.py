@@ -7,6 +7,32 @@ from buildgen.cmake.variables import CMakeCacheVar, CMakeOption, CMakeVar
 from buildgen.common.base import BaseGenerator
 from buildgen.common.utils import PathLike, UniqueList
 
+_NEEDS_QUOTES = set(' \t()#"')
+
+
+def _cmake_path(path: str) -> str:
+    """Return *path* as one CMake argument: forward slashes, quoted if needed.
+
+    CMake reads ``\\`` as an escape, and splits unquoted arguments on
+    whitespace and parentheses. An already-quoted path is left alone.
+
+    Raises ValueError for a ``;``: CMake splits lists on it, and neither
+    ``\\;`` nor ``$<SEMICOLON>`` survives every command that takes a path.
+    """
+    if ";" in path:
+        raise ValueError(f"CMake cannot express a path containing ';': {path!r}")
+    if len(path) > 1 and path[0] == path[-1] == '"':
+        return path
+    path = path.replace("\\", "/")
+    if _NEEDS_QUOTES.intersection(path):
+        return '"' + path.replace('"', '\\"') + '"'
+    return path
+
+
+def _cmake_paths(paths: list[str] | None) -> list[str]:
+    """Apply `_cmake_path` to each of *paths*."""
+    return [_cmake_path(p) for p in paths or []]
+
 
 class CMakeWriter:
     """Handles writing CMakeLists.txt contents."""
@@ -154,8 +180,8 @@ class CMakeListsGenerator(BaseGenerator):
     ) -> None:
         """Add an executable target."""
         self.executables[name] = {
-            "sources": sources,
-            "include_dirs": include_dirs or [],
+            "sources": _cmake_paths(sources),
+            "include_dirs": _cmake_paths(include_dirs),
             "link_libraries": link_libraries or [],
             "compile_definitions": compile_definitions or [],
             "compile_options": compile_options or [],
@@ -175,9 +201,9 @@ class CMakeListsGenerator(BaseGenerator):
     ) -> None:
         """Add a library target."""
         self.libraries[name] = {
-            "sources": sources,
+            "sources": _cmake_paths(sources),
             "lib_type": lib_type,
-            "include_dirs": include_dirs or [],
+            "include_dirs": _cmake_paths(include_dirs),
             "link_libraries": link_libraries or [],
             "compile_definitions": compile_definitions or [],
             "compile_options": compile_options or [],
@@ -239,7 +265,7 @@ class CMakeListsGenerator(BaseGenerator):
 
     def add_include_dirs(self, *entries, **kwargs) -> None:
         """Add global include directories."""
-        for entry in entries:
+        for entry in _cmake_paths(list(entries)):
             self.include_dirs.add(entry)
 
     def add_cflags(self, *entries, **kwargs) -> None:
@@ -252,7 +278,7 @@ class CMakeListsGenerator(BaseGenerator):
 
     def add_link_dirs(self, *entries, **kwargs) -> None:
         """Add global link directories."""
-        for entry in entries:
+        for entry in _cmake_paths(list(entries)):
             self.link_dirs.add(entry)
 
     def add_ldlibs(self, *entries, **kwargs) -> None:
@@ -391,6 +417,13 @@ class CMakeListsGenerator(BaseGenerator):
                         name, *config["sources"], lib_type=config["lib_type"]
                     )
                 )
+
+                # MSVC writes no import library for a DLL without exports, so
+                # a dependent target cannot link. ELF and Mach-O export all.
+                if config["lib_type"] == "SHARED":
+                    self.write(
+                        Cm.set_target_properties(name, WINDOWS_EXPORT_ALL_SYMBOLS="ON")
+                    )
 
                 if config["include_dirs"]:
                     self.write(

@@ -618,7 +618,17 @@ class ProjectConfig:
 
     def generate_makefile(self, output_path: PathLike = "Makefile") -> None:
         """Generate Makefile from project configuration."""
-        from buildgen.makefile.generator import MakefileGenerator
+        from buildgen.makefile.generator import (
+            MakefileGenerator,
+            rule_path,
+            shell_path,
+        )
+
+        def inputs(paths: list[str]) -> str:
+            """``$^``, or the quoted paths when a space would split one."""
+            if all(shell_path(p) == p for p in paths):
+                return "$^"
+            return " ".join(shell_path(p) for p in paths)
 
         gen = MakefileGenerator(output_path)
         active = self._active_profile()
@@ -685,7 +695,7 @@ class ProjectConfig:
         # Targets. The "all" aggregate is declared before the targets it
         # depends on, because the generator preserves declaration order and
         # make takes the first target in the file as the default goal.
-        clean_files = []
+        clean_files: list[str] = []
         phony_targets = ["all", "clean"]
 
         # An object library builds only its objects; an interface library
@@ -693,9 +703,9 @@ class ProjectConfig:
         all_targets: list[str] = []
         for t in self.targets:
             if t.target_type == "object":
-                all_targets.extend(self._objects(t))
+                all_targets.extend(map(rule_path, self._objects(t)))
             elif t.target_type != "interface":
-                all_targets.append(self._emitted_target_name(t))
+                all_targets.append(rule_path(self._emitted_target_name(t)))
         if all_targets:
             gen.add_target("all", deps=all_targets)
         else:
@@ -712,7 +722,7 @@ class ProjectConfig:
             # interface library) in the CMake output, so targets linking a
             # library compile with them too.
             compile_flags = [
-                *(f"-I{d}" for t in scope for d in t.include_dirs),
+                *(f"-I{shell_path(d)}" for t in scope for d in t.include_dirs),
                 *(f"-D{d}" for t in scope for d in t.compile_definitions),
                 *target.compile_options,
             ]
@@ -720,12 +730,14 @@ class ProjectConfig:
             # Per-object variables, not per-target ones: make would pass a
             # target's variables on to every prerequisite, libraries included.
             objects = self._objects(target)
-            clean_files.extend(objects)
+            clean_files.extend(map(shell_path, objects))
             if compile_flags:
                 for src, obj in zip(target.sources, objects, strict=True):
                     is_c = Path(src).suffix in C_SOURCE_EXTENSIONS
                     key = "CFLAGS" if is_c else "CXXFLAGS"
-                    gen.add_target_variable(obj, key, " ".join(compile_flags))
+                    gen.add_target_variable(
+                        rule_path(obj), key, " ".join(compile_flags)
+                    )
             if target.target_type == "object":
                 continue
 
@@ -762,33 +774,41 @@ class ProjectConfig:
             ]
             link_opts = list(target.link_options)
             if any(t.target_type == "shared" for t in linked):
-                link_opts.append("-Wl,-rpath,$(CURDIR)")
+                link_opts.append(shell_path("-Wl,-rpath,$(CURDIR)"))
             link_tail = " ".join(
-                ["-o $@ $^ $(LDFLAGS)", *link_opts, "$(LDLIBS)", *link_libs]
+                [
+                    f"-o $@ {inputs(prereqs)} $(LDFLAGS)",
+                    *link_opts,
+                    "$(LDLIBS)",
+                    *link_libs,
+                ]
             )
 
             name = self._emitted_target_name(target)
             if target.target_type == "executable":
                 recipe = f"{driver} {flags} {link_tail}"
             elif target.target_type == "static":
-                recipe = "$(AR) rcs $@ $^"
                 prereqs = objects + direct_objects
+                recipe = f"$(AR) rcs $@ {inputs(prereqs)}"
             elif target.target_type == "shared":
                 recipe = f"{driver} -shared {link_tail}"
             else:
                 raise ValueError(
                     f"target {target.name}: unknown type {target.target_type}"
                 )
-            gen.add_target(name, recipe, deps=prereqs)
-            clean_files.append(name)
+            gen.add_target(rule_path(name), recipe, deps=[*map(rule_path, prereqs)])
+            clean_files.append(shell_path(name))
 
-        # Pattern rules, one per source extension actually used
+        # Pattern rules, one per source extension actually used. Quote the
+        # automatic variables only when a source path needs it.
+        spaced = any(shell_path(s) != s for t in self.targets for s in t.sources)
+        io = '-c "$<" -o "$@"' if spaced else "-c $< -o $@"
         for ext in cxx_exts:
-            gen.add_pattern_rule("%.o", f"%{ext}", "$(CXX) $(CXXFLAGS) -c $< -o $@")
+            gen.add_pattern_rule("%.o", f"%{ext}", f"$(CXX) $(CXXFLAGS) {io}")
         for ext in c_exts:
-            gen.add_pattern_rule("%.o", f"%{ext}", "$(CC) $(CFLAGS) -c $< -o $@")
+            gen.add_pattern_rule("%.o", f"%{ext}", f"$(CC) $(CFLAGS) {io}")
         if not c_exts and not cxx_exts:
-            gen.add_pattern_rule("%.o", "%.cpp", "$(CXX) $(CXXFLAGS) -c $< -o $@")
+            gen.add_pattern_rule("%.o", "%.cpp", f"$(CXX) $(CXXFLAGS) {io}")
 
         gen.add_phony(*phony_targets)
         gen.add_clean(*clean_files)

@@ -91,3 +91,18 @@ def _all_tools_available(monkeypatch: pytest.MonkeyPatch) -> None:
         for name in toolchain.INSTALL_HINTS
     }
     monkeypatch.setattr(toolchain, "discover_tools", lambda: tools)
+
+
+@pytest.fixture(autouse=True)
+def _offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail every PyPI query, so generation uses the bundled default versions.
+
+    Tests that exercise the query patch ``urlopen`` themselves, which wins.
+    """
+    import urllib.error
+    import urllib.request
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise urllib.error.URLError("tests run offline")
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
